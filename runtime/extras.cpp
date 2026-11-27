@@ -343,9 +343,19 @@ void* __stdcall StateHandler(int id) {
     if (!padChecked && Cfg() && *reinterpret_cast<int*>(0x60d050) > 0) {
         padChecked = true;
         AssignPadOnce();
-        // TOURCARS.CFG is saved with the cheat flags cleared; put back what the current mode allows (the rest
-        // follows when a race mode is picked, via 0x468653).
-        if (g_wantKnown) { ApplyWant(); TFLOG("extras: saved cheats applied (0x%06lx)", (unsigned long)g_applied); }
+    }
+    // Which cheats the game allows depends on the game mode (cfg+4: 0x476da8 blocks most in championships), and
+    // TOURCARS.CFG is saved with every cheat flag cleared. The game itself only re-applies cheats when a
+    // championship is picked (0x468653), so on loading and whenever the mode changes (single race, time trial,
+    // championship...), put back the saved selection for that mode.
+    static int lastMode = -1;
+    if (padChecked && g_wantKnown) {
+        int mode = int(U(Cfg(), 4));
+        if (mode != lastMode) {
+            lastMode = mode;
+            ResetCheats();
+            TFLOG("extras: mode %d, cheats applied (0x%06lx)", mode, (unsigned long)g_applied);
+        }
     }
     static int last = -1, logged = 0;
     if (id != last && logged < 400) {
