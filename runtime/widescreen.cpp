@@ -30,6 +30,18 @@ float g_k = 1.0f;  // (4/3) / display aspect
 
 float& F(uintptr_t a) { return *reinterpret_cast<float*>(a); }
 
+// Whether the projection currently in 0x4b9640 has been widened. 0x47a3d0 copies a fresh one in whenever the
+// camera's projection changes (ScaleCamera then widens it if widescreen is on). When widescreen switches on or
+// off between two copies (at race load the viewport is set after the projection, and the pre-race camera
+// never sets the projection again) the copy in place is widened or narrowed here.
+bool g_camWide = false;
+void FixCameraCopy() {
+    if (emu::g_wsActive == g_camWide) return;
+    float f = emu::g_wsActive ? g_k : 1.0f / g_k;
+    for (int r = 0; r < 4; ++r) F(0x4b9640 + r * 16) *= f;
+    g_camWide = emu::g_wsActive;
+}
+
 // Replacement for 0x48f4e3(short* vp): vp = {x, y, w, h}.
 void __stdcall SetProjection(const short* vp) {
     float halfW = vp[2] / 2.0f, halfH = vp[3] / 2.0f;
@@ -40,8 +52,13 @@ void __stdcall SetProjection(const short* vp) {
         x += halfW - wideHalf;  // keep the centre where it was
         halfW = wideHalf;
     }
-    if (ws != emu::g_wsActive) TFLOG("widescreen: %s (viewport %dx%d)", ws ? "ON" : "off", vp[2], vp[3]);
+    bool changed = ws != emu::g_wsActive;
+    if (changed) TFLOG("widescreen: %s (viewport %dx%d)", ws ? "ON" : "off", vp[2], vp[3]);
     emu::g_wsActive = ws;
+    // The camera projection may have been copied before this switch (at race load the game sets the
+    // projection, then the viewport, and the pre-race camera never sets it again): redo the copy now, or
+    // the scene is stretched until the next projection change.
+    if (changed) FixCameraCopy();
     F(0x5ba9b0) = halfW;
     F(0x5ba9b4) = halfH;
     F(0x5b655c) = x;
@@ -49,7 +66,8 @@ void __stdcall SetProjection(const short* vp) {
 }
 
 // Called from 0x47a3e5, right after the camera matrix has been copied to 0x4b9640.
-extern "C" void __cdecl ScaleCamera() {
+extern "C" void __cdecl ScaleCamera(const uint8_t*) {
+    g_camWide = emu::g_wsActive;
     if (!emu::g_wsActive) return;
     for (int r = 0; r < 4; ++r) F(0x4b9640 + r * 16) *= g_k;
 }
@@ -66,17 +84,19 @@ void WidescreenInstall() {
 
     PatchJump(0x48f4e3, reinterpret_cast<const void*>(&SetProjection));
 
-    // Stub: pushad; pushfd; call ScaleCamera; popfd; popad; mov esi, 0x5622a8; ret
+    // Stub: pushad; pushfd; push esi; call ScaleCamera; add esp, 4; popfd; popad; mov esi, 0x5622a8; ret
     static uint8_t* stub = nullptr;
     if (!stub) stub = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!stub) return;
     uint8_t* t = stub;
     *t++ = 0x60;
     *t++ = 0x9C;
+    *t++ = 0x56;
     *t++ = 0xE8;
     int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&ScaleCamera) - (reinterpret_cast<uintptr_t>(t) + 4));
     memcpy(t, &rel, 4);
     t += 4;
+    *t++ = 0x83; *t++ = 0xC4; *t++ = 0x04;
     *t++ = 0x9D;
     *t++ = 0x61;
     *t++ = 0xBE;

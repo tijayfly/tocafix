@@ -181,7 +181,24 @@ void Surface::FillDesc(DDSURFACEDESC& d) {
     if (hasKey) { d.dwFlags |= DDSD_CKSRCBLT; d.ddckCKSrcBlt = key; }
 }
 
+static std::vector<Surface*> g_texHandles;  // handle - 1 -> surface
+DWORD TextureHandle(Surface* s) {
+    if (!s) return 0;
+    if (!s->texHandle) {
+        size_t i = 0;
+        while (i < g_texHandles.size() && g_texHandles[i]) ++i;
+        if (i == g_texHandles.size()) g_texHandles.push_back(nullptr);
+        g_texHandles[i] = s;
+        s->texHandle = DWORD(i + 1);
+    }
+    return s->texHandle;
+}
+Surface* SurfaceFromTextureHandle(DWORD h) {
+    return h && h <= g_texHandles.size() ? g_texHandles[h - 1] : nullptr;
+}
+
 Surface::~Surface() {
+    if (texHandle && texHandle <= g_texHandles.size()) g_texHandles[texHandle - 1] = nullptr;
     r::FreeSurface(this);
     g_surfaces.erase(this);
     if (g_primary == this) g_primary = nullptr;
@@ -465,7 +482,7 @@ HRESULT TexFace1::QueryInterface(REFIID r, void** o) { return s->QueryInterface(
 ULONG TexFace1::AddRef() { return s->AddRef(); }
 ULONG TexFace1::Release() { return s->Release(); }
 HRESULT TexFace1::Initialize(IDirect3DDevice*, IDirectDrawSurface*) { return DDERR_ALREADYINITIALIZED; }
-HRESULT TexFace1::GetHandle(IDirect3DDevice*, D3DTEXTUREHANDLE* h) { if (h) *h = D3DTEXTUREHANDLE(uintptr_t(s)); return D3D_OK; }
+HRESULT TexFace1::GetHandle(IDirect3DDevice*, D3DTEXTUREHANDLE* h) { if (h) *h = TextureHandle(s); return D3D_OK; }
 HRESULT TexFace1::PaletteChanged(DWORD, DWORD) { s->Touch(); return D3D_OK; }
 static void LoadTexture(Surface* dst, Surface* src) {
     if (!src || !dst) return;
@@ -486,7 +503,7 @@ HRESULT TexFace1::Unload() { return D3D_OK; }
 HRESULT TexFace2::QueryInterface(REFIID r, void** o) { return s->QueryInterface(r, o); }
 ULONG TexFace2::AddRef() { return s->AddRef(); }
 ULONG TexFace2::Release() { return s->Release(); }
-HRESULT TexFace2::GetHandle(IDirect3DDevice2*, D3DTEXTUREHANDLE* h) { if (h) *h = D3DTEXTUREHANDLE(uintptr_t(s)); return D3D_OK; }
+HRESULT TexFace2::GetHandle(IDirect3DDevice2*, D3DTEXTUREHANDLE* h) { if (h) *h = TextureHandle(s); return D3D_OK; }
 HRESULT TexFace2::PaletteChanged(DWORD, DWORD) { s->Touch(); return D3D_OK; }
 HRESULT TexFace2::Load(IDirect3DTexture2* t) {
     ++r::g_offscreenWrites; LoadTexture(s, AsSurface(t)); return D3D_OK; }
@@ -556,6 +573,7 @@ HRESULT DDraw::CreateSurface(LPDDSURFACEDESC d, LPDIRECTDRAWSURFACE* out, IUnkno
         if (front->back) r::LayerEnsure(front->back);
         *out = front;
         Log("CreateSurface primary %lux%lu %lubpp%s", g_mode.w, g_mode.h, g_mode.bpp, front->back ? " + back buffer" : "");
+        r::InterpReset();  // recorded frames belong to the old screen surfaces
         return DD_OK;
     }
     DWORD w = (d->dwFlags & DDSD_WIDTH) ? d->dwWidth : g_mode.w;

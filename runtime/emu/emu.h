@@ -124,6 +124,7 @@ struct Surface : public IDirectDrawSurface {
     Surface* front = nullptr;   // flip chain: back -> front
     Surface* zbuf = nullptr;    // attached z-buffer
     uint32_t version = 1;       // CPU content version
+    DWORD texHandle = 0;        // D3D texture handle (small, recycled; see TextureHandle)
     // lock
     bool locked = false;
     RECT lockRect = {};
@@ -188,6 +189,11 @@ struct Surface : public IDirectDrawSurface {
     ~Surface();
 };
 Surface* AsSurface(IUnknown* p);   // validates against the registry
+// Texture handles are small numbers handed out lowest-free-first and recycled when a texture goes away, as
+// the drivers of the day did. The game keeps some handles across a race reload and relies on the textures
+// recreated in the same order getting the same numbers back.
+DWORD TextureHandle(Surface* s);
+Surface* SurfaceFromTextureHandle(DWORD h);
 
 // ---------------------------------------------------------------- DirectDraw + Direct3D (one object, four faces)
 struct DD2Face : public IDirectDraw2 {
@@ -426,14 +432,18 @@ void Draw(Device* d, D3DPRIMITIVETYPE pt, D3DVERTEXTYPE vt, const void* verts, D
 // InterpRender(front, live3D) re-shows the last frame: segments 0 and 2 replayed, segment 1 replayed too or, with
 // live3D, redrawn live by the game.
 extern bool g_interp;
-extern volatile long g_offscreenWrites;
-extern volatile long g_drawCount;  // counts game writes to non-screen surfaces (texture uploads)
+extern volatile long g_offscreenWrites;  // counts game writes to non-screen surfaces (texture uploads)
+extern volatile long g_drawCount;
+// Optional filter (engine.cpp): returns the vertices to draw (the game's, or a modified copy), or null to drop
+// the draw before it is recorded or rendered.
+extern const void* (*g_drawFilter)(Device* d, D3DVERTEXTYPE vt, const void* verts, DWORD nv);
 extern bool g_videoActive;   // video.cpp is presenting
 void ShowVideoFrame(const uint32_t* bgra, UINT w, UINT h);
 extern volatile DWORD g_interpStamp;  // GetTickCount() of the last race frame
 bool InterpActive();
 void InterpFrameDone();               // called by Flip
 void SetRecordSegment(int seg);
+void PresentDirect(Surface* front);
 bool InterpRender(Surface* front, bool (*live3D)());  // live3D returns false to have segment 1 replayed instead
 void InterpReset();
 void SaveD3DState();     // device render/light states, transforms and materials

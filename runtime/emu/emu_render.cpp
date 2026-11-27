@@ -1033,12 +1033,6 @@ void SetRecordSegment(int seg) {
     g_seg = seg;
 }
 
-void InterpReset() {
-    g_opsCur.clear();
-    g_opsLast.clear();
-    g_opsPrev.clear();
-}
-
 void InterpFrameDone() {
     g_opsPrev.swap(g_opsLast);
     g_opsLast.swap(g_opsCur);
@@ -1067,6 +1061,21 @@ void ReplayOp(Op& o, Surface* front, Surface* back) {
     d->rt = keep;
 }
 
+// New screen surfaces (a mode change): drop frames recorded on the old ones, so they are never replayed.
+void InterpReset() {
+    g_opsCur.clear();
+    g_opsLast.clear();
+    g_opsPrev.clear();
+    g_seg = 0;
+    g_replaying = false;
+    g_interpStamp = 0;
+}
+// Show the current front buffer as drawn (when there is no recorded frame to re-show).
+void PresentDirect(Surface* front) {
+    g_interpPresenting = true;
+    Present(front);
+    g_interpPresenting = false;
+}
 bool InterpRender(Surface* front, bool (*live3D)()) {
     if (!g_ready || !front || !front->back || g_opsLast.empty()) return false;
     Surface* back = front->back;
@@ -1091,9 +1100,11 @@ bool InterpRender(Surface* front, bool (*live3D)()) {
 
 // ---------------------------------------------------------------- draw
 volatile long g_drawCount = 0;
+const void* (*g_drawFilter)(Device* d, D3DVERTEXTYPE vt, const void* verts, DWORD nv) = nullptr;
 void Draw(Device* d, D3DPRIMITIVETYPE pt, D3DVERTEXTYPE vt, const void* verts, DWORD nv, const WORD* idx, DWORD ni) {
     ++g_drawCount;
     if (!g_ready || !d->rt || !verts || !nv) return;
+    if (g_drawFilter && !(verts = g_drawFilter(d, vt, verts, nv))) return;
     RecDraw(d, pt, vt, verts, nv, idx, ni);
     Surface* rt = d->rt;
     LayerEnsure(rt);
@@ -1176,8 +1187,7 @@ void Draw(Device* d, D3DPRIMITIVETYPE pt, D3DVERTEXTYPE vt, const void* verts, D
 
     Surface* tex = nullptr;
     if (DWORD h = d->rs[D3DRENDERSTATE_TEXTUREHANDLE]) {
-        auto* s = reinterpret_cast<Surface*>(uintptr_t(h));
-        if (g_surfaces.count(s)) tex = s;
+        tex = SurfaceFromTextureHandle(h);
     }
     GpuTex* G = tex ? TexFor(tex) : nullptr;
     bool blend = d->rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0;

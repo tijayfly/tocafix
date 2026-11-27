@@ -14,11 +14,11 @@ set "CFLAGS=/nologo /std:c++17 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /DWIN32_LE
 
 echo Building tocafix.dll...
 cl %CFLAGS% /LD /Fobuild\ /Febuild\tocafix.dll runtime\dllmain.cpp runtime\iat.cpp runtime\log.cpp runtime\patch.cpp runtime\comtrace.cpp runtime\input.cpp runtime\widescreen.cpp runtime\extras.cpp runtime\music.cpp runtime\engine.cpp runtime\txn.cpp runtime\rumble.cpp runtime\video.cpp runtime\emu\emu_ddraw.cpp runtime\emu\emu_d3d.cpp runtime\emu\emu_render.cpp ^
-   /link /NOLOGO user32.lib winmm.lib gdi32.lib ole32.lib windowscodecs.lib d3d11.lib dxgi.lib dxguid.lib || exit /b 1
+   /link /NOLOGO /DEF:runtime\tocafix.def user32.lib winmm.lib gdi32.lib ole32.lib windowscodecs.lib d3d11.lib dxgi.lib dxguid.lib || exit /b 1
 
 echo Building tocafix.exe...
 rc /nologo /fo build\tocafix.res launcher\tocafix.rc || exit /b 1
-cl %CFLAGS% /Fobuild\ /Febuild\tocafix.exe launcher\main.cpp launcher\disc.cpp build\tocafix.res ^
+cl %CFLAGS% /Fobuild\ /Febuild\tocafix.exe launcher\main.cpp launcher\disc.cpp launcher\convert.cpp build\tocafix.res ^
    /link /NOLOGO /SUBSYSTEM:WINDOWS user32.lib comdlg32.lib comctl32.lib bcrypt.lib || exit /b 1
 
 del build\*.res build\*.obj build\*.exp build\*.lib 2>nul

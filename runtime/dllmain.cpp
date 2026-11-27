@@ -68,6 +68,8 @@ HRESULT WINAPI h_DirectInputCreateA(HINSTANCE inst, DWORD ver, void** out, IUnkn
 // The game's only GetDriveTypeA call (0x468171) checks that its CD path is a CD-ROM drive. If not, it locks
 // single-player and only offers "Linkup" (network play for a second PC). Our virtual CD folder lives on a
 // fixed disk, so report the CD path's drive as DRIVE_CDROM.
+// It builds the root from the path's first character ("%c:\\"); with the launcher's relative CD path
+// ("..\\disc") that is ".:\\", which g_cdDrive ('.') matches too.
 char g_cdDrive = 0;
 
 UINT WINAPI h_GetDriveTypeA(LPCSTR root) {
@@ -339,9 +341,92 @@ void Init() {
 
 } // namespace
 
+// ---------------------------------------------------------------- loading as ddraw.dll
+// The launcher installs this DLL into the game folder as ddraw.dll, so Windows loads it with the game's own
+// imports (no code is injected into the game). The game's DirectDraw imports land on these exports, which pass
+// through to the system ddraw.dll; Init() then redirects them like every other hook. Init() can't run inside
+// DllMain at import time (the loader lock is held and the game's other imports may not be bound yet), so the
+// game's entry point is patched to run it first.
+namespace {
+HMODULE g_sysDdraw = nullptr;
+FARPROC SysDdraw(const char* name) {
+    if (!g_sysDdraw) {
+        wchar_t path[MAX_PATH];
+        UINT n = GetSystemDirectoryW(path, MAX_PATH);
+        if (n && n < MAX_PATH - 12) {
+            wcscat(path, L"\\ddraw.dll");
+            g_sysDdraw = LoadLibraryW(path);
+        }
+    }
+    return g_sysDdraw ? GetProcAddress(g_sysDdraw, name) : nullptr;
+}
+
+uint8_t g_entryOrig[5];
+}  // namespace
+extern "C" uintptr_t g_tfEntry = 0;
+extern "C" void __cdecl TfEntryHook() {
+    DWORD old;
+    VirtualProtect(reinterpret_cast<void*>(g_tfEntry), 5, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(reinterpret_cast<void*>(g_tfEntry), g_entryOrig, 5);
+    VirtualProtect(reinterpret_cast<void*>(g_tfEntry), 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(g_tfEntry), 5);
+    Init();
+}
+extern "C" void TfEntryStub();
+#ifdef _MSC_VER
+extern "C" __declspec(naked) void TfEntryStub() {
+    __asm {
+        call TfEntryHook
+        jmp dword ptr [g_tfEntry]
+    }
+}
+#else
+asm(".globl _TfEntryStub\n"
+    "_TfEntryStub:\n"
+    "    call _TfEntryHook\n"
+    "    jmp *_g_tfEntry\n");
+#endif
+namespace {
+bool HookEntryPoint() {
+    auto base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    g_tfEntry = uintptr_t(base) + nt->OptionalHeader.AddressOfEntryPoint;
+    memcpy(g_entryOrig, reinterpret_cast<void*>(g_tfEntry), 5);
+    uint8_t jmp[5] = {0xE9};
+    int32_t rel = int32_t(uintptr_t(&TfEntryStub) - (g_tfEntry + 5));
+    memcpy(jmp + 1, &rel, 4);
+    DWORD old;
+    if (!VirtualProtect(reinterpret_cast<void*>(g_tfEntry), 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(reinterpret_cast<void*>(g_tfEntry), jmp, 5);
+    VirtualProtect(reinterpret_cast<void*>(g_tfEntry), 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(g_tfEntry), 5);
+    return true;
+}
+}  // namespace
+
+extern "C" HRESULT WINAPI TfDirectDrawCreate(GUID* guid, void** out, IUnknown* outer) {
+    auto f = reinterpret_cast<HRESULT(WINAPI*)(GUID*, void**, IUnknown*)>(SysDdraw("DirectDrawCreate"));
+    return f ? f(guid, out, outer) : E_FAIL;
+}
+extern "C" HRESULT WINAPI TfDirectDrawEnumerateA(void* cb, void* ctx) {
+    auto f = reinterpret_cast<HRESULT(WINAPI*)(void*, void*)>(SysDdraw("DirectDrawEnumerateA"));
+    return f ? f(cb, ctx) : E_FAIL;
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
+        // Loaded by the game's import table (as ddraw.dll): run Init when the game starts. Loaded any other
+        // way (LoadLibrary into a suspended game): run it now.
+        HMODULE exe = GetModuleHandleW(nullptr);
+        auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(reinterpret_cast<uint8_t*>(exe) + reinterpret_cast<IMAGE_DOS_HEADER*>(exe)->e_lfanew);
+        wchar_t me[MAX_PATH] = {};
+        GetModuleFileNameW(inst, me, MAX_PATH);
+        const wchar_t* name = wcsrchr(me, L'\\');
+        name = name ? name + 1 : me;
+        (void)nt;
+        if (_wcsicmp(name, L"ddraw.dll") == 0 && HookEntryPoint()) return TRUE;
         Init();
     } else if (reason == DLL_PROCESS_DETACH) {
         TFLOG("process exiting");

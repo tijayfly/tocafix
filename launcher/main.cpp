@@ -1,4 +1,4 @@
-// tocafix launcher: first run installs from the TOCA disc, then every run starts the game with tocafix.dll injected.
+// tocafix launcher: first run installs from the TOCA disc, then every run starts the game with the tocafix runtime\n// (tocafix.dll, placed in the game folder as ddraw.dll).
 #include <windows.h>
 #include <bcrypt.h>
 #include <commctrl.h>
@@ -279,20 +279,19 @@ std::string AnsiShortPath(const std::wstring& p) {
     return a;
 }
 
-bool Inject(HANDLE proc, const std::wstring& dll, std::wstring& err) {
-    size_t bytes = (dll.size() + 1) * sizeof(wchar_t);
-    void* mem = VirtualAllocEx(proc, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!mem) { err = L"VirtualAllocEx failed"; return false; }
-    if (!WriteProcessMemory(proc, mem, dll.c_str(), bytes, nullptr)) { err = L"WriteProcessMemory failed"; return false; }
-    auto loadLib = (LPTHREAD_START_ROUTINE)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW");
-    HANDLE t = CreateRemoteThread(proc, nullptr, 0, loadLib, mem, 0, nullptr);
-    if (!t) { err = L"CreateRemoteThread failed"; return false; }
-    WaitForSingleObject(t, 15000);
-    DWORD code = 0;
-    GetExitCodeThread(t, &code);
-    CloseHandle(t);
-    VirtualFreeEx(proc, mem, 0, MEM_RELEASE);
-    if (!code) { err = L"tocafix.dll failed to load in the game process"; return false; }
+// The runtime goes into the game folder as ddraw.dll: the game loads it with its own imports (see
+// runtime/dllmain.cpp), so the launcher never touches the game process. Copied when it differs.
+bool InstallRuntime(const std::wstring& dll, const std::wstring& gameDir, std::wstring& err) {
+    std::wstring dst = gameDir + L"\\ddraw.dll";
+    WIN32_FILE_ATTRIBUTE_DATA a = {}, b = {};
+    if (GetFileAttributesExW(dll.c_str(), GetFileExInfoStandard, &a) && GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard, &b) &&
+        a.nFileSizeLow == b.nFileSizeLow && a.nFileSizeHigh == b.nFileSizeHigh &&
+        CompareFileTime(&a.ftLastWriteTime, &b.ftLastWriteTime) == 0)
+        return true;
+    if (!CopyFileW(dll.c_str(), dst.c_str(), FALSE)) {
+        err = L"Could not copy tocafix.dll into the game folder (error " + std::to_wstring(GetLastError()) + L"). Is the game still running?";
+        return false;
+    }
     return true;
 }
 
@@ -301,9 +300,16 @@ bool Launch() {
     std::wstring exe = game + L"\\TOURCARS.EXE";
     std::wstring dll = ExeDir() + L"\\tocafix.dll";
     if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) { Fail(L"tocafix.dll is missing next to the launcher."); return false; }
+    {
+        std::wstring err;
+        if (!InstallRuntime(dll, game, err)) { Fail(err); return false; }
+    }
 
     // Same shape SETUP.EXE uses: "<exe>" "<hd dir>" "<cd dir>" <CardHintIndex>
-    std::string cmd = "\"" + AnsiShortPath(exe) + "\" \"" + AnsiShortPath(game) + "\" \"" + AnsiShortPath(cd) + "\" 0";
+    // The game keeps its install and CD paths in small fixed buffers sized for "C:\TOCA\" and "D:\" (a long
+    // path overflows the ones it builds speech file names in, crashing the championship intros). The game
+    // runs in the game folder, so both are passed as short relative paths: "." and "..\disc" next to it.
+    std::string cmd = "\"" + AnsiShortPath(exe) + "\" \".\" \"..\\disc\" 0";
 
     // Windows compatibility layer. Modern DirectDraw only enumerates 32-bit modes; the game needs 16-bit 640x480,
     // so until our own DDraw layer exists, ask Windows to emulate 8/16-bit modes. Set compat_layer=none to disable.
@@ -317,19 +323,10 @@ bool Launch() {
     std::vector<char> cmdBuf(cmd.begin(), cmd.end());
     cmdBuf.push_back(0);
     std::string exeA = AnsiShortPath(exe), gameA = AnsiShortPath(game);
-    if (!CreateProcessA(exeA.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, gameA.c_str(), &si, &pi)) {
+    if (!CreateProcessA(exeA.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE, 0, nullptr, gameA.c_str(), &si, &pi)) {
         Fail(L"Could not start TOURCARS.EXE (error " + std::to_wstring(GetLastError()) + L").");
         return false;
     }
-    std::wstring err;
-    if (!Inject(pi.hProcess, dll, err)) {
-        TerminateProcess(pi.hProcess, 1);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        Fail(err);
-        return false;
-    }
-    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;

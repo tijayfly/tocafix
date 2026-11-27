@@ -1,0 +1,3 @@
+EXPORTS
+    DirectDrawCreate=TfDirectDrawCreate@12
+    DirectDrawEnumerateA=TfDirectDrawEnumerateA@8

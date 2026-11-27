@@ -17,6 +17,8 @@
 #include <cstring>
 #include <unordered_map>
 #include <vector>
+#include <algorithm>
+#include <initializer_list>
 #include "../common/shared.h"
 #include "log.h"
 #include "patch.h"
@@ -31,6 +33,7 @@ double g_simHz = 30.0;
 float g_drawScale = 2.5f;
 LARGE_INTEGER g_freq, g_last;
 int g_frames = 0;
+volatile LONG g_spinHeld = 0;  // rear sliding force raised (canned spins off)
 LARGE_INTEGER g_statT;
 int g_unsafeLogged = 0;
 long g_restores = 0, g_unsafe = 0;
@@ -48,6 +51,7 @@ void Stats(LARGE_INTEGER now, int shown) {
               "%ld pages avg, %d max)", (g_frames - 1) / s, presented / s, g_restores, g_unsafe,
               g_liveCount ? 1000.0 * double(g_liveTicks) / double(g_freq.QuadPart) / g_liveCount : 0.0,
               g_liveCount ? g_pagesSum / g_liveCount : 0L, g_pagesMax);
+        if (LONG held = InterlockedExchange(&g_spinHeld, 0)) TFLOG("engine: rear sliding grip raised %ld times", held);
         g_restores = g_unsafe = 0;
         g_liveTicks = 0;
         g_liveCount = 0;
@@ -426,7 +430,12 @@ void __cdecl RaceFrameEnd() {
             }
             emu::r::g_interpStamp = GetTickCount();
             if (ok) ++shown;
-            else Sleep(1);
+            else {
+                // Nothing recorded to re-show (first frame after a mode change): show the real frame, which
+                // the game's flip held back for us, rather than leaving the previous picture on screen.
+                if (!shown) { emu::r::PresentDirect(emu::g_primary); ++shown; }
+                Sleep(1);
+            }
             if (!ok && now.QuadPart >= end) break;
         }
         MSG m;
@@ -459,6 +468,49 @@ void __cdecl RaceFrameEnd() {
     Stats(now, interp ? shown : 1);
 }
 
+// Storm lightning: the game whites out the view with a screen-space grid of white, translucent, untextured
+// vertices (96 of them, covering the 640x480 view; alpha carries the flash strength). With flashes off it is
+// drawn with a colour that leaves the picture unchanged under its blend mode.
+bool g_noFlash = true;
+int g_flashLogged = 0;
+D3DTLVERTEX g_flashCopy[256];
+const void* DrawFilter(emu::Device* d, D3DVERTEXTYPE vt, const void* verts, DWORD nv) {
+    bool widen = !g_noFlash && emu::g_wsActive && emu::g_wsK < 0.999f;
+    if ((!g_noFlash && !widen) || vt != D3DVT_TLVERTEX || nv < 3 || nv > 256 || !d->rt) return verts;
+    if (*reinterpret_cast<volatile int*>(0x52c580) == 0) return verts;  // races only
+    if (!d->rs[D3DRENDERSTATE_ALPHABLENDENABLE] || d->rs[D3DRENDERSTATE_TEXTUREHANDLE]) return verts;
+    const D3DTLVERTEX* v = static_cast<const D3DTLVERTEX*>(verts);
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (DWORD i = 0; i < nv; ++i) {
+        if ((v[i].color & 0xffffff) != 0xffffff) return verts;  // white only
+        x0 = std::min(x0, float(v[i].sx)); x1 = std::max(x1, float(v[i].sx));
+        y0 = std::min(y0, float(v[i].sy)); y1 = std::max(y1, float(v[i].sy));
+    }
+    if (x0 > 2 || y0 > 2 || x1 < d->rt->w - 2.0f || y1 < d->rt->h - 2.0f) return verts;  // must cover the view
+    if (widen) {
+        // Flashes on: the grid covers the 4:3 screen; stretch it across the widescreen view.
+        memcpy(g_flashCopy, v, nv * sizeof(D3DTLVERTEX));
+        float cx = d->rt->w * 0.5f;
+        for (DWORD i = 0; i < nv; ++i) g_flashCopy[i].sx = (float(v[i].sx) - cx) / emu::g_wsK + cx;
+        return g_flashCopy;
+    }
+    DWORD src = d->rs[D3DRENDERSTATE_SRCBLEND], dst = d->rs[D3DRENDERSTATE_DESTBLEND];
+    DWORD keep;  // vertex colour that leaves the destination as it is
+    if (dst == D3DBLEND_INVSRCALPHA && (src == D3DBLEND_SRCALPHA || src == D3DBLEND_ONE)) keep = 0x00000000;
+    else if (dst == D3DBLEND_ONE && (src == D3DBLEND_ONE || src == D3DBLEND_SRCALPHA)) keep = 0x00000000;
+    else {
+        if (g_flashLogged < 5) { ++g_flashLogged; TFLOG("engine: storm flash with blend %lu/%lu left alone", (unsigned long)src, (unsigned long)dst); }
+        return verts;
+    }
+    memcpy(g_flashCopy, v, nv * sizeof(D3DTLVERTEX));
+    for (DWORD i = 0; i < nv; ++i) g_flashCopy[i].color = keep;
+    if (g_flashLogged < 3) {
+        ++g_flashLogged;
+        TFLOG("engine: storm flash removed (%lu vertices, colour %08lx)", (unsigned long)nv, (unsigned long)v[0].color);
+    }
+    return g_flashCopy;
+}
+
 using ProjFn = int(__stdcall*)(int, int, int, int, int, int);
 uint8_t* g_tramp = nullptr;
 
@@ -477,8 +529,60 @@ int __stdcall Projection(int a, int nearZ, int fogStart, int fogEnd, int e, int 
 
 }  // namespace
 
+// Canned spins. The tyre model (0x40db60, per wheel: 0/1 front, 2/3 rear) works out the force each tyre is
+// asked for; past its grip limit (esi at 0x40f3c4) the tyre slides and gives its sliding force (ecx) instead.
+// On tarmac that's about 1.34x the limit at the front but only about 1.02x at the rear, so as soon as both ends
+// slide the front out-grips the rear and the car snaps into a spin at a near-fixed rate. With canned spins OFF,
+// the player's sliding rear tyres get the front's sliding/limit ratio, so a slide stays balanced and follows the
+// rest of the physics (surface grip, load, tyres leaving the ground). AI cars are unchanged.
+bool g_spinReduce = true;
+int g_frontRatio = 0;  // the player's front tyres: sliding force / grip limit (16.16), last seen
+extern "C" int __cdecl TfSpinSlide(int limit, int wheel, int demand, int slide) {
+    int car = *reinterpret_cast<volatile signed char*>(0x4d3500);
+    if (car < 0 || car >= 32 || *reinterpret_cast<volatile uintptr_t*>(0x4bde24) != uintptr_t(0x4cd4c0 + car * 0x53c)) return slide;
+    if (*reinterpret_cast<volatile int*>(0x4cc280 + car * 0x124) == 0) return slide;  // the AI is driving it
+    if (limit <= 0) return slide;
+    if (wheel < 2) { g_frontRatio = int(int64_t(slide) * 65536 / limit); return slide; }
+    if (!g_spinReduce || g_frontRatio <= 0 || demand <= limit) return slide;
+    int matched = int(int64_t(limit) * g_frontRatio >> 16);
+    if (matched <= slide) return slide;
+    InterlockedIncrement(&g_spinHeld);
+    return matched;
+}
+
+void InstallSpinPatch() {
+    static const uint8_t orig[16] = {0x39, 0xB5, 0x50, 0xFF, 0xFF, 0xFF, 0x7E, 0x08, 0x89, 0x8D, 0x50, 0xFF, 0xFF, 0xFF, 0xEB, 0x1A};
+    if (memcmp(reinterpret_cast<void*>(0x40f3c4), orig, 16)) { TFLOG("engine: unexpected code at 0x40f3c4, canned spin option unavailable"); return; }
+    uint8_t* st = static_cast<uint8_t*>(VirtualAlloc(nullptr, 128, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!st) return;
+    uint8_t* t = st;
+    auto rel = [&](uintptr_t to) { int32_t r = int32_t(to - (uintptr_t(t) + 4)); memcpy(t, &r, 4); t += 4; };
+    auto bytes = [&](std::initializer_list<uint8_t> l) { for (uint8_t c : l) *t++ = c; };
+    bytes({0x51, 0x50, 0x51});                    // push ecx; push eax; push ecx (sliding force)
+    bytes({0xFF, 0xB5, 0x50, 0xFF, 0xFF, 0xFF});  // push [ebp-0xb0] (demand)
+    bytes({0x57, 0x56});                          // push edi (wheel); push esi (limit)
+    *t++ = 0xE8; rel(uintptr_t(&TfSpinSlide));    // call TfSpinSlide -> sliding force to use
+    bytes({0x83, 0xC4, 0x10, 0x89, 0xC2, 0x58, 0x59});  // add esp,16; mov edx,eax; pop eax; pop ecx
+    bytes({0x39, 0xB5, 0x50, 0xFF, 0xFF, 0xFF});  // cmp [ebp-0xb0], esi
+    bytes({0x7E}); uint8_t* jGrip = t++;          // jle grip
+    bytes({0x89, 0x95, 0x50, 0xFF, 0xFF, 0xFF});  // mov [ebp-0xb0], edx (sliding force)
+    *t++ = 0xE9; rel(0x40f3ee);
+    *jGrip = uint8_t(t - (jGrip + 1));
+    *t++ = 0xE9; rel(0x40f3d4);                   // grip: as the game
+    uint8_t patch[16];
+    memset(patch, 0x90, 16);
+    patch[0] = 0xE9;
+    int32_t r = int32_t(uintptr_t(st) - (0x40f3c4 + 5));
+    memcpy(patch + 1, &r, 4);
+    if (PatchBytes(0x40f3c4, patch, 16)) TFLOG("engine: canned spins %s", g_spinReduce ? "off" : "on");
+}
+
 void EngineInstall() {
     std::wstring ini = tf::IniPath();
+    g_noFlash = GetPrivateProfileIntW(L"render", L"storm_flash", 0, ini.c_str()) == 0;
+    g_spinReduce = GetPrivateProfileIntW(L"physics", L"reduce_canned_spins", 1, ini.c_str()) != 0;
+    InstallSpinPatch();
+    emu::r::g_drawFilter = &DrawFilter;
     QueryPerformanceFrequency(&g_freq);
     g_interpolate = GetPrivateProfileIntW(L"render", L"interpolate", 1, ini.c_str()) != 0;
     if (g_interpolate) {
@@ -549,4 +653,18 @@ void EngineInstall() {
             TFLOG("engine: unexpected bytes at 0x48f069, draw distance left alone");
         }
     }
+}
+
+bool EngineStormFlash() { return !g_noFlash; }
+void EngineSetStormFlash(bool on) {
+    g_noFlash = !on;
+    WritePrivateProfileStringW(L"render", L"storm_flash", on ? L"1" : L"0", tf::IniPath().c_str());
+    TFLOG("engine: storm flashes %s", on ? "on" : "off");
+}
+
+bool EngineSpinReduce() { return g_spinReduce; }
+void EngineSetSpinReduce(bool on) {
+    g_spinReduce = on;
+    WritePrivateProfileStringW(L"physics", L"reduce_canned_spins", on ? L"1" : L"0", tf::IniPath().c_str());
+    TFLOG("engine: canned spins %s", on ? "off" : "on");
 }

@@ -14,6 +14,7 @@
 #include <xinput.h>
 #include <cmath>
 #include <map>
+#include <vector>
 #include <mutex>
 #include "../common/shared.h"
 #include "iat.h"
@@ -110,6 +111,15 @@ bool InRace() { return *reinterpret_cast<volatile int*>(0x52c580) != 0; }
 int PlayerCar() { return *reinterpret_cast<volatile signed char*>(0x4d3500); }
 const volatile int32_t* CarPos(int car) { return reinterpret_cast<const volatile int32_t*>(0x4cd4c0 + car * 0x53c + 0xbc); }
 uint8_t WheelSurface(int car, int w) { return *reinterpret_cast<volatile uint8_t*>(0x4d3838 + car * 4 + w); }
+// Whether the player is driving the car: 0x124-byte driver records at 0x4cc278, +8 = 1 while a human drives
+// (0 during the pre-race intro drive, when 0x402be0 has handed the car to the AI), and the session phase
+// (cfg+0x5f8): 7 and up once the session is over (scoreboard, the AI driving the car home, then leaving).
+bool PlayerInControl() {
+    int car = PlayerCar();
+    if (car < 0 || car >= 32 || *reinterpret_cast<volatile int*>(0x4cc280 + car * 0x124) == 0) return false;
+    uint8_t* cfg = *reinterpret_cast<uint8_t**>(0x4b0670);
+    return !cfg || *reinterpret_cast<volatile uint16_t*>(cfg + 0x5f8) < 7;
+}
 
 // Collisions: 0x424840(pos*, type, &strength16_16, flag) plays every impact/scrape sound, with the contact
 // point in world coordinates. We take only those within kContactRadius of our car.
@@ -123,7 +133,7 @@ int g_contactLogged = 0;
 
 int __stdcall Collide(const int32_t* pos, int type, const int32_t* strength, int flag) {
     int car = PlayerCar();
-    if (pos && strength && car >= 0 && car < 32 && InRace()) {
+    if (pos && strength && car >= 0 && car < 32 && InRace() && PlayerInControl()) {
         const volatile int32_t* p = CarPos(car);
         double dx = (pos[0] - p[0]) / 65536.0, dy = (pos[1] - p[1]) / 65536.0, dz = (pos[2] - p[2]) / 65536.0;
         double d = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -182,7 +192,7 @@ DWORD WINAPI RumbleThread(void*) {
     for (;;) {
         Sleep(16);
         DWORD now = GetTickCount();
-        bool race = InRace();
+        bool race = InRace() && PlayerInControl();  // no rumble once the player has no control
         DWORD pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &pid);
         bool focused = pid == GetCurrentProcessId();

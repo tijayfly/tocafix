@@ -15,16 +15,21 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include "../common/shared.h"
 #include "log.h"
 #include "patch.h"
 #include "input.h"
+#include "engine.h"
 
 namespace {
 
 constexpr int kExtrasState = 0x40;
 constexpr int kCheatsState = 0x41;
+constexpr int kQolState = 0x42;
+constexpr int kGraphicsState = 0x1e;
+constexpr uintptr_t kGraphicsMenu = 0x4b6600;
 constexpr int kCheats = 22;
 // Icon ids for our items: real game ids (see "menu icons" below), never drawn.
 constexpr int kExtrasIcon = 0x24;
@@ -36,7 +41,7 @@ struct Menu {
     uint8_t b[kHdr + 8 * kItem];
     uint8_t* item(int i) { return b + kHdr + i * kItem; }
 };
-Menu g_main, g_extras, g_cheats;
+Menu g_main, g_extras, g_cheats, g_qol;
 
 uint32_t& U(void* p, int off) { return *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + off); }
 int& Gi(uintptr_t a) { return *reinterpret_cast<int*>(a); }
@@ -72,8 +77,9 @@ const char* const kCheatLabels[kCheats] = {"OVERHEAD VIEW",      "GO KART VIEW",
                                            "DISCO FOG",          "TRACKSIDE CAMERA", "LOCK TRACKS",      "EXTRA CARS",
                                            "HELICOPTER VIEW",    "DOUBLE SPEED",     "ALL TRACKS",       "HARDER OPPONENTS",
                                            "BONUS CARS",         "TOCA SHOWDOWN"};
-// Browsable in the Cheats screen: everything except CMDISCO (the game never allows it) and CMLOCK (an action).
-bool Browsable(int i) { return i != 12 && i != 14; }
+// Browsable in the Cheats screen: everything except CODIES (effect unknown), CMDISCO (the game never allows
+// it) and CMLOCK (an action).
+bool Browsable(int i) { return i != 11 && i != 12 && i != 14; }
 
 // Cheats the player wants on. The game wipes all cheat flags at start-up and on mode selection
 // (0x468653); we replace that with "apply the wanted set, minus what the current mode forbids" and keep the
@@ -90,6 +96,9 @@ const char kHelpCheats[] = "SWITCH INDIVIDUAL CHEATS ON OR OFF";
 const char kHelpBrowse[] = "LEFT RIGHT TO CHOOSE  SELECT TO SWITCH";
 const char kHelpAllOff[] = "SWITCH EVERY CHEAT OFF";
 const char kHelpBackExtras[] = "RETURN TO EXTRAS";
+const char kHelpQol[] = "OPTIONAL FIXES FOR ANNOYANCES";
+const char kHelpStorm[] = "LIGHTNING FLASHES IN STORMS";
+const char kHelpSpin[] = "SUDDEN SPINS WHEN THE CAR SLIDES";
 
 void SetText(uint8_t* item, const char* s) {
     memset(item, 0, 0x20);
@@ -126,9 +135,11 @@ void __cdecl ResetCheats() {
     SyncFromGame();
     ApplyWant();
 }
+// Whether Unlock everything is in effect: the saved cheat selection (the live flags are cleared on every save and
+// only re-applied, where the game allows them, when a race mode is picked) plus the saved bonus unlocks.
 bool AllUnlocked() {
     uint8_t* c = Cfg();
-    return c && CheatFlag(15) && CheatFlag(18) && U(c, 0x38) && U(c, 0x3c) && U(c, 0x40);
+    return c && ((g_want >> 15) & 1) && ((g_want >> 18) & 1) && U(c, 0x38) && U(c, 0x3c) && U(c, 0x40);
 }
 
 void RefreshLabels() { SetText(g_extras.item(0), AllUnlocked() ? "EVERYTHING UNLOCKED" : "UNLOCK EVERYTHING"); }
@@ -173,7 +184,7 @@ int __stdcall MenuIconHookImpl(int id, int x, int y, int hi) {
     if (id <= 0 || id > 60) return 0;
     uint32_t item = g_tfIconItem;
     auto inMenu = [item](Menu& m) { return item >= uint32_t(uintptr_t(m.item(0))) && item < uint32_t(uintptr_t(m.item(8))); };
-    if (item == uint32_t(uintptr_t(g_main.item(3))) || inMenu(g_extras) || inMenu(g_cheats)) return 0;  // our items: no icon
+    if (item == uint32_t(uintptr_t(g_main.item(3))) || inMenu(g_extras) || inMenu(g_cheats) || inMenu(g_qol)) return 0;  // our items: no icon
     return tramp(id, x, y, hi);
 }
 
@@ -184,7 +195,7 @@ void RefreshCheatLabels() {
     bool on = (g_want >> g_cur) & 1;
     snprintf(t, sizeof t, "%s  %s", kCheatLabels[g_cur], on ? "ON" : "OFF");
     SetText(g_cheats.item(0), t);
-    SetText(g_cheats.item(1), g_want ? "ALL CHEATS OFF" : "NO CHEATS ON");
+    SetText(g_cheats.item(1), g_want ? "SWITCH ALL CHEATS OFF" : "NO CHEATS ON");
 }
 void Browse(int dir) {
     do g_cur = (g_cur + dir + kCheats) % kCheats; while (!Browsable(g_cur));
@@ -258,14 +269,55 @@ int __stdcall CheatsState(void* arg) { return RunMenu(g_cheats, kCheatsState, ar
 
 int __stdcall ExtrasState(void* arg) { return RunMenu(g_extras, kExtrasState, arg, RefreshLabels); }
 
+// ---------------------------------------------------------------- quality of life
+void RefreshQolLabels() {
+    SetText(g_qol.item(0), EngineStormFlash() ? "STORM FLASHES  ON" : "STORM FLASHES  OFF");
+    SetText(g_qol.item(1), EngineSpinReduce() ? "CANNED SPINS  OFF" : "CANNED SPINS  ON");
+}
+void __stdcall ToggleStorm(void*, void*) {
+    EngineSetStormFlash(!EngineStormFlash());
+    RefreshQolLabels();
+}
+void __stdcall ToggleSpin(void*, void*) {
+    EngineSetSpinReduce(!EngineSpinReduce());
+    RefreshQolLabels();
+}
+int __stdcall QolState(void* arg) { return RunMenu(g_qol, kQolState, arg, RefreshQolLabels); }
+
+// Graphics setup (state 0x1e, menu 0x4b6600): the resolution and detail items do nothing useful any more
+// (tocafix renders at the display's resolution, and the race setup always uses the highest detail), so hide
+// them (item +0x2c = 0: not drawn, skipped by navigation) and keep the selection off them. Detail stays at
+// VERY HIGH (cfg+0x328 = 3).
+void TidyGraphicsMenu() {
+    uint8_t* m = reinterpret_cast<uint8_t*>(kGraphicsMenu);
+    U(m + kHdr + 0 * kItem, 0x2c) = 0;
+    U(m + kHdr + 1 * kItem, 0x2c) = 0;
+    int8_t& sel = *reinterpret_cast<int8_t*>(m + 0x29);
+    if (sel < 2) sel = U(m + kHdr + 2 * kItem, 0x2c) ? 2 : 3;
+}
+
 // First run with a pad connected: make it player 1's controller. Each player's device is an index into the
 // game's input device table (0x60c4b0, 0x88 bytes per entry; type at +0: 1 keyboard layout, 0/2 joystick,
-// -1 unused), stored at cfg+0xfc + player*0x84 and saved in TOURCARS.CFG. Done once ([input] pad_assigned).
+// -1 unused), stored at cfg+0xfc + player*0x84 and saved in TOURCARS.CFG. Steering sensitivity is at
+// cfg+0x100 + player*0x84 (1 low, 2 medium, 3 high, tocafix 4 PAD): PAD suits an analogue stick. Done once
+// ([input] pad_assigned=2; 1 = assigned at LOW by an earlier tocafix).
+bool IsPadDevice(int dev) {
+    if (dev < 0 || dev >= 0x12) return false;
+    int type = *reinterpret_cast<int*>(0x60c4b0 + dev * 0x88);
+    return type == 0 || type == 2;
+}
 void AssignPadOnce() {
     std::wstring ini = tf::IniPath();
-    if (GetPrivateProfileIntW(L"input", L"pad_assigned", 0, ini.c_str())) return;
-    if (!InputPadConnected()) return;  // try again next launch
+    int done = GetPrivateProfileIntW(L"input", L"pad_assigned", 0, ini.c_str());
+    if (done >= 2) return;
     uint8_t* c = Cfg();
+    if (done == 1) {
+        // Earlier tocafix set the pad to LOW: move it to the new PAD setting once.
+        if (IsPadDevice(int(U(c, 0xfc))) && U(c, 0x100) == 1) { U(c, 0x100) = 4; SaveCfg(c); TFLOG("input: player 1 sensitivity LOW -> PAD"); }
+        WritePrivateProfileStringW(L"input", L"pad_assigned", L"2", ini.c_str());
+        return;
+    }
+    if (!InputPadConnected()) return;  // try again next launch
     int pad = -1;
     for (int i = 0; i < 0x12; ++i) {
         int type = *reinterpret_cast<int*>(0x60c4b0 + i * 0x88);
@@ -276,12 +328,14 @@ void AssignPadOnce() {
     int curType = cur >= 0 && cur < 0x12 ? *reinterpret_cast<int*>(0x60c4b0 + cur * 0x88) : -1;
     if (curType != 0 && curType != 2) {
         U(c, 0xfc) = uint32_t(pad);
-        SaveCfg(c);
         TFLOG("input: player 1 controller set to the pad (device %d, was %d)", pad, cur);
     } else {
         TFLOG("input: player 1 already uses a joystick (device %d)", cur);
     }
-    WritePrivateProfileStringW(L"input", L"pad_assigned", L"1", ini.c_str());
+    U(c, 0x100) = 4;  // sensitivity PAD (tocafix: 75% of LOW)
+    SaveCfg(c);
+    TFLOG("input: player 1 sensitivity set to PAD");
+    WritePrivateProfileStringW(L"input", L"pad_assigned", L"2", ini.c_str());
 }
 
 void* __stdcall StateHandler(int id) {
@@ -289,14 +343,20 @@ void* __stdcall StateHandler(int id) {
     if (!padChecked && Cfg() && *reinterpret_cast<int*>(0x60d050) > 0) {
         padChecked = true;
         AssignPadOnce();
+        // TOURCARS.CFG is saved with the cheat flags cleared; put back what the current mode allows (the rest
+        // follows when a race mode is picked, via 0x468653).
+        if (g_wantKnown) { ApplyWant(); TFLOG("extras: saved cheats applied (0x%06lx)", (unsigned long)g_applied); }
     }
     static int last = -1, logged = 0;
     if (id != last && logged < 400) {
         ++logged;
-        TFLOG("frontend: state 0x%x (handler %p)", id, id == kExtrasState || id == kCheatsState ? nullptr : *reinterpret_cast<void**>(0x4b7934 + id * 8));
+        TFLOG("frontend: state 0x%x (handler %p)", id, id == kExtrasState || id == kCheatsState || id == kQolState ? nullptr : *reinterpret_cast<void**>(0x4b7934 + id * 8));
         last = id;
     }
+    if (id == kGraphicsState) TidyGraphicsMenu();
+    if (uint8_t* c = Cfg()) U(c, 0x328) = 3;  // detail: always VERY HIGH (the option is hidden)
     if (id == kExtrasState) return reinterpret_cast<void*>(&ExtrasState);
+    if (id == kQolState) return reinterpret_cast<void*>(&QolState);
     if (id == kCheatsState) return reinterpret_cast<void*>(&CheatsState);
     return *reinterpret_cast<void**>(0x4b7934 + id * 8);
 }
@@ -320,7 +380,7 @@ void BuildMenus() {
     strcpy(reinterpret_cast<char*>(g_extras.b), "EXTRAS");
     U(g_extras.b, 0x20) = kExtrasState;
     U(g_extras.b, 0x24) = 2;
-    g_extras.b[0x28] = 3;
+    g_extras.b[0x28] = 4;
     g_extras.b[0x29] = 0;
 
     uint8_t* u = g_extras.item(0);
@@ -342,7 +402,15 @@ void BuildMenus() {
     U(ch, 0x28) = kSubIcon;
     U(ch, 0x40) = uint32_t(uintptr_t(kHelpCheats));
 
-    uint8_t* back = g_extras.item(2);
+    uint8_t* ql = g_extras.item(2);
+    memcpy(ql, orig + kHdr, kItem);
+    SetText(ql, "QUALITY OF LIFE");
+    U(ql, 0x20) = 1;
+    U(ql, 0x24) = kQolState;
+    U(ql, 0x28) = kSubIcon;
+    U(ql, 0x40) = uint32_t(uintptr_t(kHelpQol));
+
+    uint8_t* back = g_extras.item(3);
     memcpy(back, orig + kHdr, kItem);
     SetText(back, "BACK");
     U(back, 0x20) = 1;
@@ -378,6 +446,28 @@ void BuildMenus() {
     U(cb, 0x40) = uint32_t(uintptr_t(kHelpBackExtras));
     g_cur = 0;
     RefreshCheatLabels();
+
+    // Quality of life screen: [STORM FLASHES ON/OFF] [CANNED SPINS ON/OFF] [BACK]
+    memcpy(g_qol.b, g_cheats.b, kHdr);
+    memset(g_qol.b, 0, 0x20);
+    strcpy(reinterpret_cast<char*>(g_qol.b), "QUALITY OF LIFE");
+    U(g_qol.b, 0x20) = kQolState;
+    U(g_qol.b, 0x24) = kExtrasState;
+    g_qol.b[0x28] = 3;
+    g_qol.b[0x29] = 0;
+    uint8_t* st = g_qol.item(0);
+    opt(st, reinterpret_cast<void*>(&ToggleStorm), reinterpret_cast<void*>(&ToggleStorm), kHelpStorm);
+    U(st, 0x24) = kQolState;
+    U(st, 0x38) = 1;  // left/right switch it too
+    U(st, 0x3c) = 1;
+    uint8_t* sp = g_qol.item(1);
+    opt(sp, reinterpret_cast<void*>(&ToggleSpin), reinterpret_cast<void*>(&ToggleSpin), kHelpSpin);
+    U(sp, 0x24) = kQolState;
+    U(sp, 0x38) = 1;
+    U(sp, 0x3c) = 1;
+    uint8_t* qb = g_qol.item(2);
+    memcpy(qb, cb, kItem);
+    RefreshQolLabels();
 }
 
 // Every reference to the main-menu struct (all in 0x468946 init / 0x468a01 handler); the 32-bit address is
@@ -405,8 +495,127 @@ asm(".globl _TfIconStub\n"
     "    jmp _MenuIconHook@16\n");
 #endif
 
+
+// ---------------------------------------------------------------- PAD steering sensitivity
+// Sensitivity (cfg+0x100 + player*0x84) is 1 LOW, 2 MEDIUM, 3 HIGH; tocafix adds 4 PAD, 75% of LOW, for
+// analogue sticks. 0x418bb0 (race setup) turns it into each player's steering rates (0x4c2148, 0x4c2120 and
+// 0x4c2100 rise with sensitivity; 0x4c2170 and 0x4c2198 = 1/0x1b333 are the same for all); the options screen
+// labels it in 0x472c22 (whose default case resets anything else to MEDIUM) and steps it in 0x473427 (left) /
+// 0x47355c (right). The player being set up is the byte at 0x4b8e31; the sensitivity item is at 0x4b903c.
+namespace {
+constexpr int kPadSens = 4;
+const char* const kPadText[6] = {"PAD", "PAD", "PAD", "PAD", "PAD", nullptr};  // one per language
+using SetupFn = void(__cdecl*)();
+using DeviceStepFn = void(__stdcall*)(void*, int, int);
+using SensLabelFn = void(__stdcall*)(void*, int);
+
+bool IsJoystick(int dev) {
+    if (dev < 0 || dev >= 0x12) return false;
+    int type = *reinterpret_cast<int*>(0x60c4b0 + dev * 0x88);
+    return type == 0 || type == 2;
+}
+
+void __cdecl SteerSetup() {
+    // The game divides by a per-setting value it only sets for 1-3, so set PAD players up as LOW first.
+    uint8_t* c = Cfg();
+    bool pad[4] = {};
+    int n = c && U(c, 4) != 3 ? std::min(int(U(c, 0xac)), 4) : 0;  // network races: each setting comes from the link
+    for (int i = 0; i < n; ++i)
+        if (U(c, 0x100 + i * 0x84) == uint32_t(kPadSens)) { pad[i] = true; U(c, 0x100 + i * 0x84) = 1; }
+    reinterpret_cast<SetupFn>(0x418bb0)();
+    for (int i = 0; i < n; ++i) {
+        if (!pad[i]) continue;
+        U(c, 0x100 + i * 0x84) = uint32_t(kPadSens);
+        *reinterpret_cast<int*>(0x4c2148 + i * 4) = 0x0e66;   // LOW 0x1333
+        *reinterpret_cast<int*>(0x4c2120 + i * 4) = 0xc000;   // LOW 0x10000
+        *reinterpret_cast<int*>(0x4c2100 + i * 4) = 0x2666;   // LOW 0x3333
+        *reinterpret_cast<int*>(0x4c2170 + i * 4) = 0xb333;
+        *reinterpret_cast<int*>(0x4c2198 + i * 4) = int(0x100000000LL / 0x1b333);
+    }
+}
+
+// Changing the controller on the options screen: a joystick gets PAD, and PAD on anything else goes back to
+// the game's default (MEDIUM). Then relabel the sensitivity item.
+void __stdcall DeviceStep(void* cfg, int dir, int arg) {
+    reinterpret_cast<DeviceStepFn>(0x4732ca)(cfg, dir, arg);
+    uint8_t* c = Cfg();
+    if (!c) return;
+    int p = *reinterpret_cast<signed char*>(0x4b8e31);
+    if (p < 0 || p > 3) return;
+    int dev = int(U(c, 0xfc + p * 0x84));
+    uint32_t& sens = U(c, 0x100 + p * 0x84);
+    uint32_t want = IsJoystick(dev) ? uint32_t(kPadSens) : sens == uint32_t(kPadSens) ? 2u : sens;
+    if (want == sens) return;
+    sens = want;
+    reinterpret_cast<SensLabelFn>(0x472c22)(reinterpret_cast<void*>(0x4b903c), dev);
+}
+
+uint8_t* Stub(size_t n) { return static_cast<uint8_t*>(VirtualAlloc(nullptr, n, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)); }
+void Rel(uint8_t*& t, uintptr_t to) { int32_t r = int32_t(to - (uintptr_t(t) + 4)); memcpy(t, &r, 4); t += 4; }
+bool JmpTo(uintptr_t at, const void* to, size_t len) {
+    uint8_t b[16];
+    memset(b, 0x90, sizeof b);
+    b[0] = 0xE9;
+    int32_t r = int32_t(uintptr_t(to) - (at + 5));
+    memcpy(b + 1, &r, 4);
+    return PatchBytes(at, b, len);
+}
+bool CallTo(uintptr_t at, const void* to) {
+    uint8_t b[5] = {0xE8};
+    int32_t r = int32_t(uintptr_t(to) - (at + 5));
+    memcpy(b + 1, &r, 4);
+    return PatchBytes(at, b, 5);
+}
+
+// Step stub for the sensitivity switch: [ebp-0x14] = current value, result to [ebp-0xc], then back to `back`.
+uint8_t* StepStub(bool up, uintptr_t back) {
+    uint8_t* s = Stub(64);
+    if (!s) return nullptr;
+    uint8_t* t = s;
+    const uint8_t wrap = up ? 1 : uint8_t(kPadSens);
+    uint8_t code[] = {0x8B, 0x45, 0xEC,              // mov eax, [ebp-0x14]
+                      uint8_t(up ? 0x40 : 0x48),     // inc/dec eax
+                      0x83, 0xF8, 0x01, 0x7C, 0x05,  // cmp eax, 1; jl wrap
+                      0x83, 0xF8, uint8_t(kPadSens), 0x7E, 0x05,  // cmp eax, 4; jle ok
+                      0xB8, wrap, 0, 0, 0,           // wrap: mov eax, wrap
+                      0x89, 0x45, 0xF4,              // ok: mov [ebp-0xc], eax
+                      0xE9};
+    // the "jl wrap" target is the mov eax, so it skips the second compare (5 bytes)
+    memcpy(t, code, sizeof code); t += sizeof code;
+    Rel(t, back);
+    return s;
+}
+}  // namespace
+
+void PadSensInstall() {
+    bool ok = !memcmp(reinterpret_cast<void*>(0x472c8c), "\x0f\xbe\x0d\x31\x8e\x4b\x00", 7) &&
+              !memcmp(reinterpret_cast<void*>(0x473454), "\x83\x7d\xec\x01\x74", 5) &&
+              !memcmp(reinterpret_cast<void*>(0x473589), "\x83\x7d\xec\x01\x74", 5) &&
+              !memcmp(reinterpret_cast<void*>(0x44f23d), "\xe8\x6e\x99\xfc\xff", 5) &&
+              *reinterpret_cast<uint8_t*>(0x473672) == 0xE8 && *reinterpret_cast<uint8_t*>(0x4736c5) == 0xE8;
+    if (!ok) { TFLOG("input: unexpected code, PAD sensitivity unavailable"); return; }
+    // Label: value 4 -> "PAD"; anything else falls through to the game's default case.
+    uint8_t* lab = Stub(64);
+    uint8_t* t = lab;
+    const uint8_t l1[] = {0x83, 0x7D, 0xF4, uint8_t(kPadSens), 0x75, 0x12, 0x68};  // cmp [ebp-0xc],4; jne other; push
+    memcpy(t, l1, sizeof l1); t += sizeof l1;
+    uint32_t txt = uint32_t(uintptr_t(kPadText)); memcpy(t, &txt, 4); t += 4;
+    *t++ = 0xE8; Rel(t, 0x46550f);                       // call localised text
+    *t++ = 0x89; *t++ = 0x45; *t++ = 0xFC;               // mov [ebp-4], eax
+    *t++ = 0xE9; Rel(t, 0x472cb9);
+    memcpy(t, "\x0f\xbe\x0d\x31\x8e\x4b\x00", 7); t += 7;  // other: the game's default case
+    *t++ = 0xE9; Rel(t, 0x472c93);
+    uint8_t* left = StepStub(false, 0x473481);
+    uint8_t* right = StepStub(true, 0x4735b6);
+    ok = lab && left && right && JmpTo(0x472c8c, lab, 7) && JmpTo(0x473454, left, 5) && JmpTo(0x473589, right, 5) &&
+         CallTo(0x44f23d, reinterpret_cast<const void*>(&SteerSetup)) &&
+         CallTo(0x473672, reinterpret_cast<const void*>(&DeviceStep)) && CallTo(0x4736c5, reinterpret_cast<const void*>(&DeviceStep));
+    TFLOG("input: PAD steering sensitivity %s", ok ? "added" : "FAILED");
+}
+
 void ExtrasInstall() {
     BuildMenus();
+    PadSensInstall();
     uintptr_t base = uintptr_t(g_main.b);
     for (uintptr_t at : kRefs) {
         uint32_t old = *reinterpret_cast<uint32_t*>(at + 1);
