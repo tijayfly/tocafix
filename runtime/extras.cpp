@@ -517,15 +517,22 @@ bool IsJoystick(int dev) {
 
 void __cdecl SteerSetup() {
     // The game divides by a per-setting value it only sets for 1-3, so set PAD players up as LOW first.
+    // Local races read each player's setting from the config; network races from the link's player table
+    // (count at 0x52c5d4, setting at 0x52c5f4 + player*0x28, as 0x463d37/0x463d67 read them).
     uint8_t* c = Cfg();
-    bool pad[4] = {};
-    int n = c && U(c, 4) != 3 ? std::min(int(U(c, 0xac)), 4) : 0;  // network races: each setting comes from the link
+    if (!c) { reinterpret_cast<SetupFn>(0x418bb0)(); return; }
+    bool net = U(c, 4) == 3;
+    int n = std::min(net ? *reinterpret_cast<int*>(0x52c5d4) : int(U(c, 0xac)), 8);
+    auto sens = [&](int i) -> uint32_t& {
+        return net ? *reinterpret_cast<uint32_t*>(0x52c5f4 + i * 0x28) : U(c, 0x100 + i * 0x84);
+    };
+    bool pad[8] = {};
     for (int i = 0; i < n; ++i)
-        if (U(c, 0x100 + i * 0x84) == uint32_t(kPadSens)) { pad[i] = true; U(c, 0x100 + i * 0x84) = 1; }
+        if (sens(i) == uint32_t(kPadSens)) { pad[i] = true; sens(i) = 1; }
     reinterpret_cast<SetupFn>(0x418bb0)();
     for (int i = 0; i < n; ++i) {
         if (!pad[i]) continue;
-        U(c, 0x100 + i * 0x84) = uint32_t(kPadSens);
+        sens(i) = uint32_t(kPadSens);
         *reinterpret_cast<int*>(0x4c2148 + i * 4) = 0x0e66;   // LOW 0x1333
         *reinterpret_cast<int*>(0x4c2120 + i * 4) = 0xc000;   // LOW 0x10000
         *reinterpret_cast<int*>(0x4c2100 + i * 4) = 0x2666;   // LOW 0x3333
