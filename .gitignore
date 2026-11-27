@@ -1,0 +1,14 @@
+# Never commit game code or data
+*.EXE
+*.exe
+*.BIN
+*.bin
+*.cue
+*.BFP
+*.bfp
+*.AVI
+*.avi
+_gamefiles/
+build/
+out/
+third_party/ffmpeg/
