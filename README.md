@@ -46,4 +46,8 @@ Run `tocafix.exe`. First run installs the game into `%LOCALAPPDATA%\tocafix\`.
 
 ## Notes
 
-Reverse-engineering notes are in `docs/re-notes.md`. The video converter uses FFmpeg (LGPL 2.1+).
+Reverse-engineering notes are in `docs/re-notes.md`.
+
+## Licence
+
+tocafix is MIT licensed (`LICENSE`). The launcher includes FFmpeg under the LGPL 2.1+; see `THIRD_PARTY_NOTICES.md`. TOCA Touring Car Championship is © Codemasters; this project is not affiliated with Codemasters or Electronic Arts.

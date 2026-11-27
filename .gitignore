@@ -12,3 +12,6 @@ _gamefiles/
 build/
 out/
 third_party/ffmpeg/
+docs/trace-*.log
+docs/trace-summary.txt
+_to_delete/
