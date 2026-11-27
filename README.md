@@ -1,6 +1,6 @@
 # tocafix
 
-A modern-Windows layer for **TOCA Touring Car Championship** (PC, 1997). A launcher starts the original game and injects a runtime DLL that replaces its rendering, input, audio and video playback, and patches it in memory. Nothing on disk is modified.
+A modern-Windows layer for **TOCA Touring Car Championship** (PC, 1997). A launcher starts the original game with a runtime DLL, loaded as `ddraw.dll` from the installed game folder, that replaces its rendering, input, audio and video playback and patches it in memory. Your disc or image is never modified.
 
 You need your own copy of the game (original PC release, v1.0) as a bin/cue image or physical disc. This project contains no game code or data.
 
