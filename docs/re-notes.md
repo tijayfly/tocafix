@@ -141,3 +141,18 @@ All addresses are VAs in this build. Identify the build by hash before hooking a
   forces); orientation rows car+0x150 (forward), +0x15c (up), +0x168 (right); [0x4bde24] = current car record,
   [0x4bdeac] = current car's spec.
 - tocafix (canned spins OFF): the player's rear sliding force uses the front's sliding/limit ratio.
+
+### Car parts and ghost brake lights
+
+- Each car has a root node 0x4c36c8[car] (moved by the simulation) with high/mid/low bodies under it
+  (0x4c3730/0x4c3258/0x4c33b0[car], made by 0x44d3e0; one is switched on per view at +0x140 by 0x426fd0 /
+  0x427050 / 0x4270c0). The scene walk 0x47f050 only rebuilds a node's world matrix (0x47f110: local x parent
+  world, or the parent's world if +0x134, or local if the parent's type +0x18 is 0x3e8) when the node or its parent
+  is flagged at +0x128, so parts could keep a stale world matrix (e.g. the -32000 parked position from before the
+  session placed the car).
+- Lights: 0x446d00 -> 0x4367a0(car, phys, view) for every car visible in the view (0x4ed580 bit), drawn from the
+  world position (+0xcc) of the node at [car record + 0]; brake +0x508, others +0x504 / +0x500.
+- tocafix rebuilds every part under each car root before each 3D draw (FixCarBodies).
+- In-race menu (Esc/Start): word 0x4dca9e, set by 0x4416c0, cleared by 0x441a21.
+- Race music: the race loop polls 0x479fc4 with loop = 0 (0x44a22a, 0x44a316), so tracks play once; the frontend
+  and the in-race menu poll with loop = 1.

@@ -308,6 +308,7 @@ txn::Result g_txn;
 bool g_txnOk = false;
 
 // Called by emu::r::InterpRender in place of replaying the recorded 3D views.
+void FixCarBodies();
 bool __cdecl Live3D() {
     if (!txn::HaveUndo()) return false;
     LARGE_INTEGER t0, t1;
@@ -315,6 +316,7 @@ bool __cdecl Live3D() {
     txn::ApplyUndo();  // back to the state just before the frame drew its 3D views
     if (!txn::Begin(0)) { txn::RevertUndo(); return false; }
     ApplyBlend(g_alpha);
+    FixCarBodies();
     long tex = emu::r::g_offscreenWrites;
     long draws0 = emu::r::g_drawCount;
     g_inLive = true;
@@ -343,7 +345,55 @@ bool __cdecl Live3D() {
 long g_recTex = 0;
 bool g_recording = false;
 int g_recFailLogged = 0;
+// Car parts. Each car has a root node (0x4c36c8[car]) moved by the simulation with its parts under it: three
+// bodies, high/mid/low detail (0x4c3730/0x4c3258/0x4c33b0[car], created by 0x44d3e0), of which one is switched on
+// per view (+0x140), and others. The scene walk 0x47f050 only recomputes a part's world matrix (0x47f110) when it
+// or its parent is flagged as just recomputed (+0x128), so a part can keep a stale world matrix - most visibly the
+// -32000 "parked" position from before the session placed the car. The lights are drawn by 0x4367a0 from the world
+// position of the part at [car record + 0], so they could hang over the track where the car had been, with no car
+// under them: "ghost brake lights". Before each 3D draw, keep every part's world matrix equal to its local matrix
+// placed in its parent's, as 0x47f110 would.
+int g_bodyFixLogged = 0;
+long g_bodyFixes = 0;
+// World matrix as 0x47f110 builds it from the node's local matrix and its parent's world matrix.
+void NodeWorld(uint8_t* n, uint8_t* parent, float* w) {
+    const float* pw = reinterpret_cast<const float*>(parent + 0x9c);
+    if (*reinterpret_cast<int*>(parent + 0x18) == 0x3e8) memcpy(w, n + 0x5c, 64);
+    else if (*reinterpret_cast<int*>(n + 0x134)) memcpy(w, pw, 64);
+    else MatMul(reinterpret_cast<const float*>(n + 0x5c), pw, w);
+}
+void FixSubtree(uint8_t* parent, int car, int depth) {
+    if (depth > 8) return;
+    for (uint8_t* n = *reinterpret_cast<uint8_t**>(parent + 4); n; n = *reinterpret_cast<uint8_t**>(n)) {
+        int kind = *reinterpret_cast<int*>(n + 0x13c);
+        if (kind >= 0 && kind <= 4 && *reinterpret_cast<uint8_t**>(n + 8) == parent) {
+            float w[16];
+            NodeWorld(n, parent, w);
+            float* nw = reinterpret_cast<float*>(n + 0x9c);
+            float dx = w[12] - nw[12], dy = w[13] - nw[13], dz = w[14] - nw[14];
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (memcmp(w, nw, 64)) {
+                memcpy(nw, w, 64);
+                ++g_bodyFixes;
+                if (g_bodyFixLogged < 10 && d2 > 25.0f) {
+                    ++g_bodyFixLogged;
+                    TFLOG("engine: car %d part (depth %d) was %.0f units from the car - moved back onto it", car, depth, std::sqrt(d2));
+                }
+            }
+        }
+        FixSubtree(n, car, depth + 1);
+    }
+}
+void FixCarBodies() {
+    int n = *reinterpret_cast<volatile short*>(0x4c5ace);
+    for (int c = 0; c < n && c < 32; ++c) {
+        uint8_t* root = *reinterpret_cast<uint8_t**>(0x4c36c8 + c * 4);
+        if (root) FixSubtree(root, c, 1);
+    }
+}
+
 void __cdecl Views3DMarked() {
+    FixCarBodies();
     emu::r::SetRecordSegment(1);
     if (g_recording) {  // a frame that never reached the limiter: drop it
         txn::Keep("frame not finished");

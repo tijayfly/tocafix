@@ -43,6 +43,8 @@ WORD g_startScan = 0;  // key currently held on behalf of Start
 
 // 0x52c580 is set while a race (or its pause screen) is running; everything else is the frontend.
 bool InRace() { return *reinterpret_cast<volatile int*>(0x52c580) != 0; }
+// The in-race menu (Esc / Start): 0x4416c0 sets the word at 0x4dca9e when it opens, 0x441a21 clears it.
+bool RaceMenu() { return *reinterpret_cast<volatile short*>(0x4dca9e) != 0; }
 
 
 // Start/Back are turned into key presses on a thread of their own, so they also work while the game isn't
@@ -90,7 +92,7 @@ MMRESULT WINAPI h_joyGetPosEx(UINT id, LPJOYINFOEX ji) {
         else if (b & XINPUT_GAMEPAD_DPAD_RIGHT) ji->dwXpos = 65535;
     }
     if (!(ji->dwFlags & JOY_RETURNY)) return r;
-    if (!g_triggers || !race) {
+    if (!g_triggers || !race || RaceMenu()) {  // menus: the D-pad, never the triggers
         if (b & XINPUT_GAMEPAD_DPAD_UP) ji->dwYpos = 0;
         else if (b & XINPUT_GAMEPAD_DPAD_DOWN) ji->dwYpos = 65535;
         return r;
