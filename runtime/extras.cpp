@@ -98,6 +98,7 @@ const char kHelpAllOff[] = "SWITCH EVERY CHEAT OFF";
 const char kHelpBackExtras[] = "RETURN TO EXTRAS";
 const char kHelpQol[] = "OPTIONAL FIXES FOR ANNOYANCES";
 const char kHelpStorm[] = "LIGHTNING FLASHES IN STORMS";
+const char kHelpFilter[] = "SMOOTH OR PIXELATED TEXTURES";
 const char kHelpSpin[] = "SUDDEN SPINS WHEN THE CAR SLIDES";
 
 void SetText(uint8_t* item, const char* s) {
@@ -285,15 +286,30 @@ void __stdcall ToggleSpin(void*, void*) {
 int __stdcall QolState(void* arg) { return RunMenu(g_qol, kQolState, arg, RefreshQolLabels); }
 
 // Graphics setup (state 0x1e, menu 0x4b6600): the resolution and detail items do nothing useful any more
-// (tocafix renders at the display's resolution, and the race setup always uses the highest detail), so hide
-// them (item +0x2c = 0: not drawn, skipped by navigation) and keep the selection off them. Detail stays at
-// VERY HIGH (cfg+0x328 = 3).
+// (tocafix renders at the display's resolution, and the race setup always uses the highest detail). Resolution
+// is hidden (item +0x2c = 0: not drawn, skipped by navigation) and the selection kept off it; detail stays at
+// VERY HIGH (cfg+0x328 = 3) and its item becomes our texture filtering switch. The game sets the texts up when
+// the frontend starts (0x46646f), so ours are put back on every pass through the screen.
+void RefreshFilterLabel() {
+    SetText(reinterpret_cast<uint8_t*>(kGraphicsMenu) + kHdr + 1 * kItem, EngineTexFilter() ? "TEXTURE FILTERING  ON" : "TEXTURE FILTERING  OFF");
+}
+void __stdcall ToggleFilter(void*, void*) {
+    EngineSetTexFilter(!EngineTexFilter());
+    RefreshFilterLabel();
+}
 void TidyGraphicsMenu() {
     uint8_t* m = reinterpret_cast<uint8_t*>(kGraphicsMenu);
     U(m + kHdr + 0 * kItem, 0x2c) = 0;
-    U(m + kHdr + 1 * kItem, 0x2c) = 0;
+    uint8_t* tf = m + kHdr + 1 * kItem;
+    U(tf, 0x2c) = 1;
+    U(tf, 0x30) = uint32_t(uintptr_t(&ToggleFilter));
+    U(tf, 0x34) = uint32_t(uintptr_t(&ToggleFilter));
+    U(tf, 0x38) = 1;
+    U(tf, 0x3c) = 1;
+    U(tf, 0x40) = uint32_t(uintptr_t(kHelpFilter));
+    RefreshFilterLabel();
     int8_t& sel = *reinterpret_cast<int8_t*>(m + 0x29);
-    if (sel < 2) sel = U(m + kHdr + 2 * kItem, 0x2c) ? 2 : 3;
+    if (sel < 1) sel = 1;
 }
 
 // First run with a pad connected: make it player 1's controller. Each player's device is an index into the

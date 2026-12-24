@@ -22,6 +22,7 @@ struct Config {
     int aniso = 16;   // [render] anisotropy
     bool vsync = true;  // [render] vsync
     bool fog = true;    // [render] fog
+    bool texFilter = true;  // [render] texture_filter: smooth magnified textures in 3D (false: raw texels)
 };
 extern Config g_cfg;
 

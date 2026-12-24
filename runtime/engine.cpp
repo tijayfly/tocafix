@@ -718,3 +718,10 @@ void EngineSetSpinReduce(bool on) {
     WritePrivateProfileStringW(L"physics", L"reduce_canned_spins", on ? L"1" : L"0", tf::IniPath().c_str());
     TFLOG("engine: canned spins %s", on ? "off" : "on");
 }
+
+bool EngineTexFilter() { return emu::g_cfg.texFilter; }
+void EngineSetTexFilter(bool on) {
+    emu::g_cfg.texFilter = on;
+    WritePrivateProfileStringW(L"render", L"texture_filter", on ? L"1" : L"0", tf::IniPath().c_str());
+    TFLOG("engine: texture filtering %s", on ? "on" : "off");
+}

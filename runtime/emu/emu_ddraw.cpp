@@ -724,10 +724,12 @@ void EmuLoadConfig() {
     emu::g_cfg.aniso = GetPrivateProfileIntW(L"render", L"anisotropy", 16, ini.c_str());
     emu::g_cfg.vsync = GetPrivateProfileIntW(L"render", L"vsync", 1, ini.c_str()) != 0;
     emu::g_cfg.fog = GetPrivateProfileIntW(L"render", L"fog", 1, ini.c_str()) != 0;
+    emu::g_cfg.texFilter = GetPrivateProfileIntW(L"render", L"texture_filter", 1, ini.c_str()) != 0;
     if (emu::g_cfg.msaa < 1) emu::g_cfg.msaa = 1;
     if (emu::g_cfg.aniso < 1) emu::g_cfg.aniso = 1;
     if (emu::g_cfg.aniso > 16) emu::g_cfg.aniso = 16;
-    emu::Log("config: msaa=%d anisotropy=%d vsync=%d", emu::g_cfg.msaa, emu::g_cfg.aniso, emu::g_cfg.vsync ? 1 : 0);
+    emu::Log("config: msaa=%d anisotropy=%d vsync=%d texture filtering=%d", emu::g_cfg.msaa, emu::g_cfg.aniso, emu::g_cfg.vsync ? 1 : 0,
+             emu::g_cfg.texFilter ? 1 : 0);
 }
 
 HRESULT EmuDirectDrawCreate(GUID*, IDirectDraw** out) {

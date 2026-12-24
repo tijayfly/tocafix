@@ -13,6 +13,7 @@ You need your own copy of the game (original PC release, v1.0) as a bin/cue imag
 - Draw distance 2.5× the original, with the game's distance fog kept
 - Every car always uses its most detailed model
 - Removed legacy resolution and detail toggles
+- Texture filtering ON/OFF in the graphics menu - on by default, OFF shows sharp, pixelated textures
 
 **Frame rate**
 - Races run at your display's refresh rate. Physics stay at the original 30 Hz, and the 3D scene is redrawn in between with cars, wheels and camera blended between simulation steps. The HUD stays exactly as the game draws it.

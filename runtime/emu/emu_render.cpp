@@ -217,6 +217,19 @@ VSOut VSMain(VSIn i) {
     return o;
 }
 
+// Texture lookup. With texture filtering off (flag 32, 3D only) each texel shows as a solid block: the lookup
+// snaps to the texel's centre. Where a texel is smaller than a pixel the mipmaps still average it, from the
+// unsnapped gradients, so the distance doesn't shimmer.
+float4 Tex(float2 uv) {
+    if ((mode.w & 32) == 0) return tex0.Sample(smp0, uv);
+    float2 size;
+    tex0.GetDimensions(size.x, size.y);
+    float2 gx = ddx(uv), gy = ddy(uv);
+    float2 px = gx * size, py = gy * size;
+    if (max(dot(px, px), dot(py, py)) <= 1) { gx = 0; gy = 0; }  // magnified: exactly one texel
+    return tex0.SampleGrad(smp0, (floor(uv * size) + 0.5) / size, gx, gy);
+}
+
 float4 PSCore(VSOut i) {
     float4 c = i.col;
     if ((mode.w & 16) != 0) {
@@ -225,7 +238,7 @@ float4 PSCore(VSOut i) {
         float3 I = (mode.x == 1) ? c.rgb : c.bbb;
         float4 base = matDiffuse;
         if (mode.y != 0) {
-            float4 t = tex0.Sample(smp0, i.uv);
+            float4 t = Tex(i.uv);
             if ((mode.w & 9) != 0 && (mode.w & 2) == 0 && t.a < 0.5) discard;  // ramp: a keyed texture is always transparent (DX3 rule)
             base = float4(t.rgb, ((mode.w & 2) != 0) ? t.a : 1);
         }
@@ -234,7 +247,7 @@ float4 PSCore(VSOut i) {
         return c;
     }
     if (mode.y != 0) {
-        float4 t = tex0.Sample(smp0, i.uv);
+        float4 t = Tex(i.uv);
         uint f = mode.w;
         bool hasAlpha = (f & 2) != 0;
         bool ck = (f & 1) != 0;
@@ -1196,6 +1209,17 @@ void Draw(Device* d, D3DPRIMITIVETYPE pt, D3DVERTEXTYPE vt, const void* verts, D
     cb.mode[2] = d->rs[D3DRENDERSTATE_TEXTUREMAPBLEND];
     cb.mode[3] = (d->rs[D3DRENDERSTATE_COLORKEYENABLE] ? 1u : 0u) | (G && G->hasAlpha ? 2u : 0u) | (blend ? 0u : 4u) |
                  (G && G->keyed ? 8u : 0u) | (d->ramp ? 16u : 0u);
+    // Pre-transformed geometry with depth testing is the game's own software-transformed 3D (cars,
+    // track): give it the same mipmapped anisotropic filtering as everything else. Depthless TL is 2D/HUD.
+    bool threeD = vt != D3DVT_TLVERTEX || z;
+    if (G && !threeD) {
+        // Depthless TL that still carries perspective (varying z / rhw) is 3D drawn without a z-buffer:
+        // the cockpit, wheel and hands, the sky. Flat 2D sprites have constant z and rhw.
+        const float* f = static_cast<const float*>(verts);
+        for (DWORD i = 1; i < nv && !threeD; ++i)
+            threeD = f[i * 8 + 2] != f[2] || f[i * 8 + 3] != f[3];
+    }
+    if (G && threeD && !g_cfg.texFilter) cb.mode[3] |= 32u;
 
     if (vt == D3DVT_VERTEX || d->ramp) {
         ColorF(d->ls[D3DLIGHTSTATE_AMBIENT], cb.ambient);
@@ -1318,16 +1342,6 @@ void Draw(Device* d, D3DPRIMITIVETYPE pt, D3DVERTEXTYPE vt, const void* verts, D
     g_ctx->PSSetConstantBuffers(0, 1, &g_cbMain);
     if (G) {
         DWORD addr = d->rs[D3DRENDERSTATE_TEXTUREADDRESS];
-        // Pre-transformed geometry with depth testing is the game's own software-transformed 3D (cars,
-        // track): give it the same mipmapped anisotropic filtering as everything else. Depthless TL is 2D/HUD.
-        bool threeD = vt != D3DVT_TLVERTEX || z;
-        if (!threeD) {
-            // Depthless TL that still carries perspective (varying z / rhw) is 3D drawn without a z-buffer:
-            // the cockpit, wheel and hands, the sky. Flat 2D sprites have constant z and rhw.
-            const float* f = static_cast<const float*>(verts);
-            for (DWORD i = 1; i < nv && !threeD; ++i)
-                threeD = f[i * 8 + 2] != f[2] || f[i * 8 + 3] != f[3];
-        }
         ID3D11SamplerState* smp = SamplerFor(threeD, d->rs[D3DRENDERSTATE_TEXTUREMAG], addr ? addr : D3DTADDRESS_WRAP);
         g_ctx->PSSetSamplers(0, 1, &smp);
         g_ctx->PSSetShaderResources(0, 1, &G->srv);

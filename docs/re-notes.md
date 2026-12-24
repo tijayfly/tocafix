@@ -156,3 +156,9 @@ All addresses are VAs in this build. Identify the build by hash before hooking a
 - In-race menu (Esc/Start): word 0x4dca9e, set by 0x4416c0, cleared by 0x441a21.
 - Race music: the race loop polls 0x479fc4 with loop = 0 (0x44a22a, 0x44a316), so tracks play once; the frontend
   and the in-race menu poll with loop = 1.
+
+### Texture filtering option
+
+- Graphics setup item 1 (detail, 0x4b6670) is reused for TEXTURE FILTERING ON/OFF ([render] texture_filter). The game
+  writes the menu's texts in 0x46646f when the frontend starts, so ours is rewritten on every pass of state 0x1e.
+- OFF snaps 3D texture lookups to the texel centre in the pixel shader and keeps mipmaps/anisotropy for minification.
